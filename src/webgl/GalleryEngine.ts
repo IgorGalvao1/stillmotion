@@ -14,6 +14,7 @@ interface Callbacks {
   failed(): void
 }
 interface Visible extends Frame { slot: number; index: number; url: string; inView: boolean; distance: number }
+interface HoverState { amount: number; position: Vec2 }
 
 export class GalleryEngine {
   private renderer: Renderer
@@ -25,10 +26,10 @@ export class GalleryEngine {
   private layout!: ReturnType<typeof createLayout>
   private visible: Visible[] = []
   private appearances = new Map<number, number>()
-  private hover = new Map<number, number>()
+  private hover = new Map<number, HoverState>()
   private essential: string[] = []
   private progress = -1
-  private v = new Vec2()
+  private velocity = new Vec2()
   private frame = 0
   private lastTime = 0
   private active = true
@@ -37,6 +38,7 @@ export class GalleryEngine {
   private observer: ResizeObserver
   private listener = new AbortController()
   private motion = window.matchMedia('(prefers-reduced-motion: reduce)')
+  private hoverMedia = window.matchMedia('(any-hover: hover) and (any-pointer: fine)')
 
   constructor(private stage: HTMLElement, canvas: HTMLCanvasElement, private cb: Callbacks) {
     this.renderer = new Renderer({ canvas, alpha: true, premultipliedAlpha: false, antialias: false,
@@ -46,8 +48,11 @@ export class GalleryEngine {
     this.geometry = new Plane(gl, { widthSegments: stage.clientWidth < 761 ? 12 : 22, heightSegments: 12 })
     this.program = new Program(gl, { vertex, fragment, transparent: true, depthTest: false, depthWrite: false, cullFace: false,
       uniforms: { photograph: { value: null }, viewport: { value: new Vec2() }, size: { value: new Vec2() },
-        center: { value: new Vec2() }, velocity: { value: this.v }, parallax: { value: config.parallax },
-        zoom: { value: 0 }, bend: { value: config.distortion }, opacity: { value: 1 } } })
+        center: { value: new Vec2() }, direction: { value: new Vec2(1, 0) }, strength: { value: 0 },
+        stretch: { value: config.distortion },
+        rgbShift: { value: config.rgbShift }, motionBlur: { value: config.motionBlur },
+        opacity: { value: 1 }, lensAmount: { value: 0 }, lensCenter: { value: new Vec2(0.5, 0.5) },
+        lensZoom: { value: config.lensZoom }, lensRadius: { value: config.lensRadius } } })
     if (!gl.getProgramParameter(this.program.program, gl.LINK_STATUS)) {
       this.geometry.remove()
       this.removeProgram()
@@ -61,7 +66,7 @@ export class GalleryEngine {
         const frame = this.find(x, y)
         if (frame && this.textures.get(frame.url)) {
           this.input.stop()
-          this.v.set(0, 0)
+          this.velocity.set(0, 0)
           this.cb.open(frame.index, this.screenRect(frame), frame.url)
         }
       } })
@@ -69,6 +74,7 @@ export class GalleryEngine {
     this.observer.observe(stage)
     document.addEventListener('visibilitychange', this.visibility, { signal: this.listener.signal })
     this.motion.addEventListener('change', this.wake, { signal: this.listener.signal })
+    this.hoverMedia.addEventListener('change', this.wake, { signal: this.listener.signal })
     this.resize()
   }
 
@@ -105,9 +111,9 @@ export class GalleryEngine {
       const w = slot.w * scale, h = slot.h * scale
       const dx = Math.abs(x - width / 2) - (width + w) / 2
       const dy = Math.abs(y - height / 2) - (height + h) / 2
-      // Include the furthest a vertex can trail so curved edges stay visible while panning.
+      // Vertices move along the gesture, so extend the visible range on each axis by its velocity component.
       const reach = Math.min(w, h) * config.distortion
-      const inView = dx <= reach * Math.abs(this.v.x) && dy <= reach * Math.abs(this.v.y)
+      const inView = dx <= reach * Math.abs(this.velocity.x) && dy <= reach * Math.abs(this.velocity.y)
       if (!inView && (dx > 95 || dy > 95)) return
       const photo = photographs[slot.index]
       const url = Math.max(w, h) * dpr <= sizes.thumbnailEdge ? photo.thumbnailSrc : photo.src
@@ -120,6 +126,43 @@ export class GalleryEngine {
   private find(x: number, y: number) {
     return this.visible.find(f => f.inView && Math.abs(x - f.x) <= f.w / 2 && Math.abs(y - f.y) <= f.h / 2)
   }
+
+  private updateHover(ease: number, moving: boolean) {
+    if (this.motion.matches || !this.hoverMedia.matches) {
+      this.hover.clear()
+      return false
+    }
+
+    const pointer = this.active && !moving && !this.input.dragging ? this.input.pointer : null
+    const frame = pointer && this.find(pointer.x, pointer.y)
+    let animating = false
+    if (frame && pointer) {
+      const x = 0.5 + (pointer.x - frame.x) / frame.w
+      const y = 0.5 - (pointer.y - frame.y) / frame.h
+      const current = this.hover.get(frame.slot)
+      if (!current) {
+        this.hover.set(frame.slot, { amount: 0, position: new Vec2(x, y) })
+      } else {
+        const dx = x - current.position.x
+        const dy = y - current.position.y
+        if (Math.abs(dx) + Math.abs(dy) > 0.001) {
+          current.position.x += dx * ease
+          current.position.y += dy * ease
+          animating = true
+        }
+      }
+    }
+
+    for (const [slot, current] of this.hover) {
+      const target = slot === frame?.slot ? 1 : 0
+      current.amount += (target - current.amount) * ease
+      if (Math.abs(target - current.amount) > 0.001) animating = true
+      else if (target === 0) this.hover.delete(slot)
+      else current.amount = target
+    }
+    return animating
+  }
+
   private screenRect(f: Frame) {
     const rect = this.stage.getBoundingClientRect()
     return new DOMRect(rect.left + f.x - f.w / 2, rect.top + f.y - f.h / 2, f.w, f.h)
@@ -133,17 +176,22 @@ export class GalleryEngine {
     if (this.layout && !this.disposed && !document.hidden) this.paint(performance.now(), 1 / 60)
   }
   camera() { return { x: this.input.x, y: this.input.y } }
-  restore(x: number, y: number) { this.input.stop(); this.v.set(0, 0); this.input.x = x; this.input.y = y; this.project(); this.wake() }
+  restore(x: number, y: number) { this.input.stop(); this.velocity.set(0, 0); this.input.x = x; this.input.y = y; this.project(); this.wake() }
   setActive(active: boolean) {
     this.active = this.input.enabled = active
     this.input.stop()
-    this.v.set(0, 0)
+    this.velocity.set(0, 0)
     this.hover.clear()
     if (active) this.wake()
     else { cancelAnimationFrame(this.frame); this.frame = 0 }
   }
   private visibility = () => {
-    if (document.hidden) { cancelAnimationFrame(this.frame); this.frame = 0; this.input.stop() }
+    if (document.hidden) {
+      cancelAnimationFrame(this.frame)
+      this.frame = 0
+      this.input.stop()
+      this.velocity.set(0, 0)
+    }
     else this.wake()
   }
   private wake = () => {
@@ -162,13 +210,23 @@ export class GalleryEngine {
   private paint(now: number, dt: number) {
     const quiet = this.motion.matches
     const [vx, vy, moving] = this.input.step(dt)
-    const speed = Math.max(config.distortionSpeed, Math.hypot(vx, vy))
-    const vxTarget = quiet ? 0 : vx / speed, vyTarget = quiet ? 0 : vy / speed
     const ease = quiet ? 1 : 1 - Math.exp(-20 * dt)
-    this.v.x += (vxTarget - this.v.x) * ease
-    this.v.y += (vyTarget - this.v.y) * ease
-    let animating = moving || Math.abs(this.v.x - vxTarget) + Math.abs(this.v.y - vyTarget) > 0.001
+    const speed = Math.max(config.distortionSpeed, Math.hypot(vx, vy))
+    this.velocity.x += ((quiet ? 0 : vx / speed) - this.velocity.x) * ease
+    this.velocity.y += ((quiet ? 0 : vy / speed) - this.velocity.y) * ease
+    let strength = this.velocity.len()
+    if (!moving && strength <= 0.001) {
+      this.velocity.set(0, 0)
+      strength = 0
+    }
+    const uniforms = this.program.uniforms
+    uniforms.strength.value = strength
+    if (strength > 0) {
+      uniforms.direction.value.set(this.velocity.x / strength, -this.velocity.y / strength)
+    }
+    let animating = moving || strength > 0
     this.project()
+    if (this.updateHover(ease, moving)) animating = true
     const urls = this.visible.map(f => f.url)
     if (!this.essential.length) this.essential = [...new Set(urls)].slice(0, 3)
     const pending = this.progress < 100 ? this.essential : urls
@@ -181,8 +239,6 @@ export class GalleryEngine {
     const { gl } = this.renderer
     this.renderer.setViewport(gl.drawingBufferWidth, gl.drawingBufferHeight)
     gl.clear(gl.COLOR_BUFFER_BIT)
-    const hover = this.input.pointer && !this.input.dragging && this.active ? this.find(this.input.pointer.x, this.input.pointer.y) : null
-    const uniforms = this.program.uniforms
     for (const f of this.visible) {
       if (!f.inView || f.index === this.hiddenIndex) continue
       const texture = this.textures.get(f.url)
@@ -190,16 +246,14 @@ export class GalleryEngine {
       const start = this.appearances.get(f.index) ?? now
       this.appearances.set(f.index, start)
       const opacity = quiet ? 1 : Math.min(1, (now - start) / (config.imageReveal * 1000))
-      const target = f.slot === hover?.slot ? 1 : 0
-      const previous = this.hover.get(f.slot) ?? 0
-      const amount = previous + (target - previous) * ease
-      this.hover.set(f.slot, amount)
-      if (opacity < 1 || Math.abs(amount - target) > 0.001) animating = true
+      const hover = this.hover.get(f.slot)
+      if (opacity < 1) animating = true
       uniforms.photograph.value = texture
       uniforms.size.value.set(f.w, f.h)
       uniforms.center.value.set(f.x, f.y)
       uniforms.opacity.value = opacity
-      uniforms.zoom.value = quiet ? 0 : amount * config.hoverZoom
+      uniforms.lensAmount.value = hover?.amount ?? 0
+      if (hover) uniforms.lensCenter.value = hover.position
       this.mesh.draw()
     }
     return animating || streaming

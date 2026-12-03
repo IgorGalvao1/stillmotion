@@ -4,17 +4,26 @@ attribute vec2 uv;
 uniform vec2 viewport;
 uniform vec2 center;
 uniform vec2 size;
-uniform vec2 velocity;
-uniform float bend;
+uniform vec2 direction;
+uniform float strength;
+uniform float stretch;
 varying vec2 photoUv;
+varying float leading;
 void main() {
   photoUv = uv;
-  vec2 local = vec2(position.x, -position.y) * size;
-  vec2 axis = vec2(uv.x, 1.0 - uv.y) * 2.0 - 1.0;
-  vec2 bow = 1.0 - axis.yx * axis.yx;
-  // The trailing edge bends more than the leading edge, stretching the image along the gesture.
-  vec2 lag = 0.68 - 0.32 * axis * sign(velocity);
-  vec2 pixel = center + local - bow * lag * velocity * min(size.x, size.y) * bend;
+  vec2 local = position.xy * size;
+  leading = 0.5;
+  if (strength > 0.0) {
+    vec2 halfSize = size * 0.5;
+    vec2 perpendicular = vec2(-direction.y, direction.x);
+    float along = dot(local, direction) / dot(halfSize, abs(direction));
+    float across = dot(local, perpendicular) / dot(halfSize, abs(perpendicular));
+    leading = clamp(0.5 + 0.5 * along, 0.0, 1.0);
+    float taper = 1.0 - 0.30 * across * across;
+    float pull = leading * leading * leading * taper;
+    local += direction * (pull * stretch * strength * min(size.x, size.y));
+  }
+  vec2 pixel = center + vec2(local.x, -local.y);
   vec2 clip = pixel / viewport * 2.0 - 1.0;
   gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
 }
