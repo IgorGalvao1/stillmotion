@@ -112,7 +112,7 @@ button:focus-visible, a:focus-visible, [tabindex]:focus-visible { outline: 2px s
   transition: opacity var(--mode-duration) var(--ease-out), visibility 0s var(--mode-duration);
 }
 .mode-panel.is-shown { opacity: 1; visibility: visible; pointer-events: auto; transition-delay: 0s; }
-.gallery-stage { overflow: hidden; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+.gallery-stage { overflow: hidden; cursor: grab; user-select: none; -webkit-user-select: none; }
 .gallery-stage:focus-visible { outline-offset: -4px; }
 .gallery-stage[data-dragging] { cursor: grabbing; }
 .gallery-stage canvas { position: absolute; inset: 0; display: block; pointer-events: none; }
@@ -170,7 +170,9 @@ button:focus-visible, a:focus-visible, [tabindex]:focus-visible { outline: 2px s
 }
 .detail-dialog::backdrop { background: transparent; }
 .detail-bed { position: absolute; inset: 0; background: var(--paper); }
-.detail-frame { position: absolute; left: 0; top: 0; overflow: hidden; touch-action: none; }
+.detail-frame { position: absolute; left: 0; top: 0; overflow: hidden; }
+.gallery-stage, .detail-frame { touch-action: pinch-zoom; }
+.archive[data-zoomed] :is(.gallery-stage, .detail-frame) { touch-action: pan-x pan-y pinch-zoom; }
 .detail-frame img { pointer-events: none; width: 100%; height: 100%; display: block; object-fit: contain; user-select: none; -webkit-user-drag: none; }
 .detail-frame .previous-print { position: absolute; inset: 0; opacity: 0; }
 .viewer-controls button { color: var(--ink); }

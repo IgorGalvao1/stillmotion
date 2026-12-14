@@ -1,16 +1,17 @@
 precision highp float;
 uniform sampler2D photograph;
+uniform float opacity;
+varying vec2 photoUv;
+#ifndef PLAIN_PHOTO
 uniform vec2 size;
 uniform vec2 direction;
 uniform float strength;
 uniform float rgbShift;
 uniform float motionBlur;
-uniform float opacity;
 uniform vec2 lensCenter;
 uniform float lensAmount;
 uniform float lensZoom;
 uniform float lensRadius;
-varying vec2 photoUv;
 varying float leading;
 
 vec3 magnify(vec3 color, vec2 sampleUv) {
@@ -43,14 +44,12 @@ vec3 magnify(vec3 color, vec2 sampleUv) {
   return glass;
 }
 
-void main() {
-  vec2 centeredUv = photoUv - 0.5;
+vec4 sampleEffects() {
   if (strength == 0.0 && lensAmount == 0.0) {
-    vec4 color = texture2D(photograph, photoUv);
-    gl_FragColor = vec4(color.rgb, color.a * opacity);
-    return;
+    return texture2D(photograph, photoUv);
   }
 
+  vec2 centeredUv = photoUv - 0.5;
   vec2 textureDirection = direction * (min(size.x, size.y) / size);
   float colorSpread = smoothstep(0.64, 1.0, strength) * rgbShift;
   float blurLength = smoothstep(0.26, 0.92, strength) * motionBlur;
@@ -75,5 +74,15 @@ void main() {
     base.rgb = base.rgb * 0.55 + nearColor * 0.30 + farColor * 0.15;
   }
 
-  gl_FragColor = vec4(clamp(base.rgb + lensDelta, 0.0, 1.0), base.a * opacity);
+  return vec4(clamp(base.rgb + lensDelta, 0.0, 1.0), base.a);
+}
+#endif
+
+void main() {
+#ifdef PLAIN_PHOTO
+  vec4 color = texture2D(photograph, photoUv);
+#else
+  vec4 color = sampleEffects();
+#endif
+  gl_FragColor = vec4(color.rgb, color.a * opacity);
 }

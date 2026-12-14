@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import gsap from 'gsap'
 import { photographs } from '../data/photos'
-import { galleryConfig, reducedMotion } from '../config'
+import { galleryConfig, pageIsZoomed, reducedMotion } from '../config'
 import { Icon } from './Interface'
 import { containTab } from './dialogFocus'
 
@@ -46,7 +46,7 @@ export function Detail(props: Props) {
   const frame = useRef<HTMLDivElement>(null)
   const image = useRef<HTMLImageElement>(null)
   const last = useRef<HTMLImageElement>(null)
-  const touch = useRef<{ x: number; y: number } | null>(null)
+  const touch = useRef<{ id: number; x: number; y: number } | null>(null)
   const api = useRef(props)
   api.current = props
   const duration = () => reducedMotion() ? 0 : galleryConfig.detailDuration
@@ -72,12 +72,9 @@ export function Detail(props: Props) {
     const resize = () => {
       if (!closing.current) gsap.set(plane, { ...fitPhoto(indexRef.current), overwrite: true })
     }
-    const preventPagePan = (event: TouchEvent) => event.preventDefault()
-    plane.addEventListener('touchmove', preventPagePan, { passive: false })
     window.addEventListener('resize', resize)
     return () => {
       request.current++
-      plane.removeEventListener('touchmove', preventPagePan)
       window.removeEventListener('resize', resize)
       gsap.killTweensOf([plane, background, buttons, last.current])
       api.current.hidePhoto(null)
@@ -140,12 +137,17 @@ export function Detail(props: Props) {
     <div className="detail-bed" ref={bed} />
     <span className="sr-only" aria-live="polite">Photograph {index + 1} of {photographs.length}</span>
     <div className="detail-frame" ref={frame} onPointerDown={e => {
-      if (e.pointerType !== 'mouse') { touch.current = { x: e.clientX, y: e.clientY }; e.currentTarget.setPointerCapture(e.pointerId) }
-    }} onPointerCancel={() => { touch.current = null }} onPointerUp={e => {
-      if (!touch.current) return
+      if (e.pointerType === 'mouse') return
+      if (!e.isPrimary || pageIsZoomed()) { touch.current = null; return }
+      touch.current = { id: e.pointerId, x: e.clientX, y: e.clientY }
+      e.currentTarget.setPointerCapture(e.pointerId)
+    }} onLostPointerCapture={e => {
+      if (touch.current?.id === e.pointerId) touch.current = null
+    }} onPointerUp={e => {
+      if (touch.current?.id !== e.pointerId) return
       const dx = e.clientX - touch.current.x, dy = e.clientY - touch.current.y
       touch.current = null
-      if (Math.abs(dx) > 38 && Math.abs(dx) > Math.abs(dy) * 1.35) void select(dx < 0 ? 1 : -1)
+      if (!pageIsZoomed() && Math.abs(dx) > 38 && Math.abs(dx) > Math.abs(dy) * 1.35) void select(dx < 0 ? 1 : -1)
     }}>
       <img className="current-print" ref={image} src={selection.src} alt={photo.alt} draggable={false} />
       <img className="previous-print" ref={last} alt="" draggable={false} />

@@ -1,4 +1,4 @@
-import { galleryConfig as config, reducedMotion } from '../config'
+import { galleryConfig as config, pageIsZoomed, reducedMotion } from '../config'
 
 type Point = { x: number; y: number }
 interface InputCallbacks {
@@ -25,7 +25,6 @@ export class CanvasInput {
   private events = new AbortController()
   constructor(private el: HTMLElement, private callbacks: InputCallbacks) {
     const opts = { signal: this.events.signal }
-    el.addEventListener('touchmove', e => { if (this.enabled) e.preventDefault() }, { ...opts, passive: false })
     el.addEventListener('pointerdown', this.press, opts)
     el.addEventListener('pointermove', this.move, opts)
     el.addEventListener('pointerup', this.release, opts)
@@ -43,7 +42,12 @@ export class CanvasInput {
     return { x: e.clientX - box.left, y: e.clientY - box.top }
   }
   private press = (e: PointerEvent) => {
-    if (!this.enabled || e.button !== 0 || this.id !== null) return
+    if (!this.enabled || e.button !== 0) return
+    if (!e.isPrimary) {
+      if (e.pointerType === 'touch') this.stop()
+      return
+    }
+    if (this.id !== null) return
     this.stop()
     this.el.focus({ preventScroll: true })
     this.id = e.pointerId
@@ -53,7 +57,8 @@ export class CanvasInput {
     this.callbacks.wake()
   }
   private move = (e: PointerEvent) => {
-    if (!this.enabled || (this.id !== null && e.pointerId !== this.id)) return
+    if (!this.enabled || !e.isPrimary || (this.id !== null && e.pointerId !== this.id)) return
+    if (e.pointerType === 'touch' && pageIsZoomed()) return
     const p = this.local(e)
     this.pointer = e.pointerType === 'touch' ? null : p
     if (this.down) {

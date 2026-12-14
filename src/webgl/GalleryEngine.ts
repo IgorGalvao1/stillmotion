@@ -39,14 +39,17 @@ export class GalleryEngine {
   private listener = new AbortController()
   private motion = window.matchMedia('(prefers-reduced-motion: reduce)')
   private hoverMedia = window.matchMedia('(any-hover: hover) and (any-pointer: fine)')
+  private readonly touchDevice = window.matchMedia('(pointer: coarse)').matches
 
   constructor(private stage: HTMLElement, canvas: HTMLCanvasElement, private cb: Callbacks) {
     this.renderer = new Renderer({ canvas, alpha: true, premultipliedAlpha: false, antialias: false,
       depth: false, stencil: false, powerPreference: 'low-power' })
     const gl = this.renderer.gl
     if (!gl) throw new Error('WebGL unavailable')
-    this.geometry = new Plane(gl, { widthSegments: stage.clientWidth < 761 ? 12 : 22, heightSegments: 12 })
-    this.program = new Program(gl, { vertex, fragment, transparent: true, depthTest: false, depthWrite: false, cullFace: false,
+    this.geometry = new Plane(gl, this.touchDevice ? {} : { widthSegments: stage.clientWidth < 761 ? 12 : 22, heightSegments: 12 })
+    const defines = this.touchDevice ? '#define PLAIN_PHOTO\n' : ''
+    this.program = new Program(gl, { vertex: defines + vertex, fragment: defines + fragment,
+      transparent: true, depthTest: false, depthWrite: false, cullFace: false,
       uniforms: { photograph: { value: null }, viewport: { value: new Vec2() }, size: { value: new Vec2() },
         center: { value: new Vec2() }, direction: { value: new Vec2(1, 0) }, strength: { value: 0 },
         stretch: { value: config.distortion },
@@ -94,7 +97,7 @@ export class GalleryEngine {
       }
     }
     this.input.scale = this.layout.scale
-    this.renderer.dpr = Math.min(devicePixelRatio || 1, this.layout.compact ? config.mobileDprLimit : config.dprLimit)
+    this.renderer.dpr = Math.min(devicePixelRatio || 1, this.touchDevice || this.layout.compact ? config.mobileDprLimit : config.dprLimit)
     this.renderer.setSize(w, h)
     this.program.uniforms.viewport.value.set(w, h)
     this.project()
@@ -210,28 +213,31 @@ export class GalleryEngine {
   private paint(now: number, dt: number) {
     const quiet = this.motion.matches
     const [vx, vy, moving] = this.input.step(dt)
-    const ease = quiet ? 1 : 1 - Math.exp(-20 * dt)
-    const speed = Math.max(config.distortionSpeed, Math.hypot(vx, vy))
-    this.velocity.x += ((quiet ? 0 : vx / speed) - this.velocity.x) * ease
-    this.velocity.y += ((quiet ? 0 : vy / speed) - this.velocity.y) * ease
-    let strength = this.velocity.len()
-    if (!moving && strength <= 0.001) {
-      this.velocity.set(0, 0)
-      strength = 0
-    }
+    const ease = quiet || this.touchDevice ? 1 : 1 - Math.exp(-20 * dt)
     const uniforms = this.program.uniforms
-    uniforms.strength.value = strength
-    if (strength > 0) {
-      uniforms.direction.value.set(this.velocity.x / strength, -this.velocity.y / strength)
+    let animating = moving
+    if (!this.touchDevice) {
+      const speed = Math.max(config.distortionSpeed, Math.hypot(vx, vy))
+      this.velocity.x += ((quiet ? 0 : vx / speed) - this.velocity.x) * ease
+      this.velocity.y += ((quiet ? 0 : vy / speed) - this.velocity.y) * ease
+      let strength = this.velocity.len()
+      if (!moving && strength <= 0.001) {
+        this.velocity.set(0, 0)
+        strength = 0
+      }
+      uniforms.strength.value = strength
+      if (strength > 0) {
+        uniforms.direction.value.set(this.velocity.x / strength, -this.velocity.y / strength)
+      }
+      animating ||= strength > 0
     }
-    let animating = moving || strength > 0
     this.project()
-    if (this.updateHover(ease, moving)) animating = true
+    if (!this.touchDevice && this.updateHover(ease, moving)) animating = true
     const urls = this.visible.map(f => f.url)
     if (!this.essential.length) this.essential = [...new Set(urls)].slice(0, 3)
     const pending = this.progress < 100 ? this.essential : urls
     const streaming = this.textures.update(pending,
-      (this.layout.compact ? config.mobileTextureBudgetMB : config.textureBudgetMB) * 1024 ** 2, now)
+      (this.touchDevice || this.layout.compact ? config.mobileTextureBudgetMB : config.textureBudgetMB) * 1024 ** 2, now)
     if (this.progress < 100) {
       const value = Math.round(100 * this.essential.filter(url => this.textures.get(url)).length / Math.max(1, this.essential.length))
       if (value !== this.progress) { this.progress = value; this.cb.progress(value); animating = true }
