@@ -169,6 +169,8 @@ button:focus-visible, a:focus-visible, [tabindex]:focus-visible { outline: 2px s
   background: transparent;
 }
 .detail-dialog::backdrop { background: transparent; }
+.detail-return { position: absolute; z-index: 1; inset: 0; pointer-events: none; }
+.detail-dialog[data-closing] :is(.detail-bed, .detail-frame) { visibility: hidden; }
 .detail-bed { position: absolute; inset: 0; background: var(--paper); }
 .detail-frame { position: absolute; left: 0; top: 0; overflow: hidden; }
 .gallery-stage, .detail-frame { touch-action: pinch-zoom; }

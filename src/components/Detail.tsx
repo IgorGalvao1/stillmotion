@@ -44,6 +44,7 @@ export function Detail(props: Props) {
   const controls = useRef<HTMLDivElement>(null)
   const bed = useRef<HTMLDivElement>(null)
   const frame = useRef<HTMLDivElement>(null)
+  const returnLayer = useRef<HTMLDivElement>(null)
   const image = useRef<HTMLImageElement>(null)
   const last = useRef<HTMLImageElement>(null)
   const touch = useRef<{ id: number; x: number; y: number } | null>(null)
@@ -60,6 +61,7 @@ export function Detail(props: Props) {
   }
   useLayoutEffect(() => {
     const dialog = modal.current!, plane = frame.current!, background = bed.current!
+    const layer = returnLayer.current!
     dialog.showModal()
     dialog.focus({ preventScroll: true })
     api.current.hidePhoto(selection.index)
@@ -76,7 +78,9 @@ export function Detail(props: Props) {
     return () => {
       request.current++
       window.removeEventListener('resize', resize)
-      gsap.killTweensOf([plane, background, buttons, last.current])
+      gsap.killTweensOf([plane, background, buttons, last.current, ...layer.querySelectorAll('*')])
+      layer.replaceChildren()
+      dialog.removeAttribute('data-closing')
       api.current.hidePhoto(null)
       dialog.close()
     }
@@ -107,22 +111,34 @@ export function Detail(props: Props) {
     void upgrade(i, revision)
   }
   const close = () => {
-    if (closing.current || !modal.current) return
+    const dialog = modal.current
+    if (closing.current || !dialog) return
     closing.current = true
     request.current++
     const i = indexRef.current
     const actual = api.current.getRect(i)
     const destination = actual ?? api.current.getRect(selection.index) ?? selection.rect
     api.current.hidePhoto(actual ? i : selection.index)
+
+    // The modal stays open to contain focus while the photo travels beneath the gallery controls.
+    const outgoingFrame = frame.current!.cloneNode(true) as HTMLDivElement
+    const outgoingBed = bed.current!.cloneNode(false) as HTMLDivElement
+    const outgoingPrint = outgoingFrame.querySelector<HTMLImageElement>('.current-print')!
+    const outgoingPrevious = outgoingFrame.querySelector<HTMLImageElement>('.previous-print')!
+    returnLayer.current!.append(outgoingBed, outgoingFrame)
+    dialog.setAttribute('data-closing', '')
+    gsap.killTweensOf([frame.current, bed.current, last.current])
+
+    const seconds = duration()
     if (!actual && i !== selection.index) {
-      last.current!.src = image.current!.src
-      gsap.set(last.current, { opacity: 1 })
-      image.current!.src = selection.src
-      gsap.to(last.current, { opacity: 0, duration: duration() * 0.35, overwrite: true })
+      outgoingPrevious.src = outgoingPrint.src
+      gsap.set(outgoingPrevious, { opacity: 1 })
+      outgoingPrint.src = selection.src
     }
-    gsap.to(controls.current, { opacity: 0, duration: duration() * 0.25, overwrite: true })
-    gsap.to(bed.current, { opacity: 0, duration: duration(), overwrite: true })
-    gsap.to(frame.current, { ...position(destination), duration: duration(), ease: 'power3.inOut', overwrite: true, onComplete: api.current.onClose })
+    gsap.to(outgoingPrevious, { opacity: 0, duration: seconds * 0.35 })
+    gsap.to(controls.current, { opacity: 0, duration: seconds * 0.25, overwrite: true })
+    gsap.to(outgoingBed, { opacity: 0, duration: seconds })
+    gsap.to(outgoingFrame, { ...position(destination), duration: seconds, ease: 'power3.inOut', onComplete: api.current.onClose })
   }
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -133,7 +149,7 @@ export function Detail(props: Props) {
     return () => dialog.removeEventListener('keydown', key)
   }, [])
   const photo = photographs[index]
-  return <dialog ref={modal} className="detail-dialog" onKeyDown={containTab} aria-label="Photograph viewer" onCancel={e => { e.preventDefault(); close() }}>
+  return <><div className="detail-return" ref={returnLayer} aria-hidden="true" /><dialog ref={modal} className="detail-dialog" onKeyDown={containTab} aria-label="Photograph viewer" onCancel={e => { e.preventDefault(); close() }}>
     <div className="detail-bed" ref={bed} />
     <span className="sr-only" aria-live="polite">Photograph {index + 1} of {photographs.length}</span>
     <div className="detail-frame" ref={frame} onPointerDown={e => {
@@ -157,5 +173,5 @@ export function Detail(props: Props) {
       <button onClick={() => void select(1)} aria-label="Next photograph"><Icon name="next" size={20} /></button>
       <button onClick={close} className="close-button">Close <Icon name="close" /></button>
     </div>
-  </dialog>
+  </dialog></>
 }
