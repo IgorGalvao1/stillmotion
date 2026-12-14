@@ -29,7 +29,11 @@ export class GalleryEngine {
   private hover = new Map<number, HoverState>()
   private essential: string[] = []
   private progress = -1
-  private velocity = new Vec2()
+  private lastCamera = new Vec2()
+  private ghostHead = new Vec2()
+  private ghostTail = new Vec2()
+  private ghostPeak = 0
+  private ghostPeakAt = 0
   private frame = 0
   private lastTime = 0
   private active = true
@@ -46,14 +50,13 @@ export class GalleryEngine {
       depth: false, stencil: false, powerPreference: 'low-power' })
     const gl = this.renderer.gl
     if (!gl) throw new Error('WebGL unavailable')
-    this.geometry = new Plane(gl, this.touchDevice ? {} : { widthSegments: stage.clientWidth < 761 ? 12 : 22, heightSegments: 12 })
-    const defines = this.touchDevice ? '#define PLAIN_PHOTO\n' : ''
-    this.program = new Program(gl, { vertex: defines + vertex, fragment: defines + fragment,
+    this.geometry = new Plane(gl)
+    this.program = new Program(gl, { vertex, fragment,
       transparent: true, depthTest: false, depthWrite: false, cullFace: false,
       uniforms: { photograph: { value: null }, viewport: { value: new Vec2() }, size: { value: new Vec2() },
-        center: { value: new Vec2() }, direction: { value: new Vec2(1, 0) }, strength: { value: 0 },
-        stretch: { value: config.distortion },
-        rgbShift: { value: config.rgbShift }, motionBlur: { value: config.motionBlur },
+        center: { value: new Vec2() }, ghostHead: { value: this.ghostHead }, ghostTail: { value: this.ghostTail },
+        ghostAmount: { value: 0 }, ghostThreshold: { value: config.ghostThreshold },
+        ghostChromaThreshold: { value: config.ghostChromaThreshold },
         opacity: { value: 1 }, lensAmount: { value: 0 }, lensCenter: { value: new Vec2(0.5, 0.5) },
         lensZoom: { value: config.lensZoom }, lensRadius: { value: config.lensRadius } } })
     if (!gl.getProgramParameter(this.program.program, gl.LINK_STATUS)) {
@@ -69,7 +72,7 @@ export class GalleryEngine {
         const frame = this.find(x, y)
         if (frame && this.textures.get(frame.url)) {
           this.input.stop()
-          this.velocity.set(0, 0)
+          this.resetGhost()
           this.cb.open(frame.index, this.screenRect(frame), frame.url)
         }
       } })
@@ -97,6 +100,7 @@ export class GalleryEngine {
       }
     }
     this.input.scale = this.layout.scale
+    this.resetGhost()
     this.renderer.dpr = Math.min(devicePixelRatio || 1, this.touchDevice || this.layout.compact ? config.mobileDprLimit : config.dprLimit)
     this.renderer.setSize(w, h)
     this.program.uniforms.viewport.value.set(w, h)
@@ -114,9 +118,7 @@ export class GalleryEngine {
       const w = slot.w * scale, h = slot.h * scale
       const dx = Math.abs(x - width / 2) - (width + w) / 2
       const dy = Math.abs(y - height / 2) - (height + h) / 2
-      // Vertices move along the gesture, so extend the visible range on each axis by its velocity component.
-      const reach = Math.min(w, h) * config.distortion
-      const inView = dx <= reach * Math.abs(this.velocity.x) && dy <= reach * Math.abs(this.velocity.y)
+      const inView = dx <= 0 && dy <= 0
       if (!inView && (dx > 95 || dy > 95)) return
       const photo = photographs[slot.index]
       const url = Math.max(w, h) * dpr <= sizes.thumbnailEdge ? photo.thumbnailSrc : photo.src
@@ -179,11 +181,18 @@ export class GalleryEngine {
     if (this.layout && !this.disposed && !document.hidden) this.paint(performance.now(), 1 / 60)
   }
   camera() { return { x: this.input.x, y: this.input.y } }
-  restore(x: number, y: number) { this.input.stop(); this.velocity.set(0, 0); this.input.x = x; this.input.y = y; this.project(); this.wake() }
+  restore(x: number, y: number) {
+    this.input.stop()
+    this.input.x = x
+    this.input.y = y
+    this.resetGhost()
+    this.project()
+    this.wake()
+  }
   setActive(active: boolean) {
     this.active = this.input.enabled = active
     this.input.stop()
-    this.velocity.set(0, 0)
+    this.resetGhost()
     this.hover.clear()
     if (active) this.wake()
     else { cancelAnimationFrame(this.frame); this.frame = 0 }
@@ -193,7 +202,7 @@ export class GalleryEngine {
       cancelAnimationFrame(this.frame)
       this.frame = 0
       this.input.stop()
-      this.velocity.set(0, 0)
+      this.resetGhost()
     }
     else this.wake()
   }
@@ -210,27 +219,59 @@ export class GalleryEngine {
     if (!this.active || this.disposed || document.hidden) return
     if (this.paint(now, dt)) this.frame = requestAnimationFrame(this.tick)
   }
+  private resetGhost() {
+    this.lastCamera.set(this.input.x, this.input.y)
+    this.ghostHead.set(0, 0)
+    this.ghostTail.set(0, 0)
+    this.ghostPeak = 0
+    this.program.uniforms.ghostAmount.value = 0
+  }
+  private updateGhost(now: number, dt: number, quiet: boolean) {
+    const { ghostAmount } = this.program.uniforms
+    if (quiet) {
+      this.resetGhost()
+      return false
+    }
+
+    // Camera displacement gives the on-screen motion. Texture coordinates point up.
+    const dx = (this.lastCamera.x - this.input.x) * this.layout.scale
+    const dy = (this.input.y - this.lastCamera.y) * this.layout.scale
+    this.lastCamera.set(this.input.x, this.input.y)
+    const travel = Math.hypot(dx, dy)
+    const fullTravel = Math.max(config.ghostSpeed * dt, travel)
+    const target = travel / fullTravel
+    const ease = 1 - Math.exp(-config.ghostResponse * dt)
+    // Ease increases in opacity and let the fade below handle decreases.
+    const current = Math.min(target, ghostAmount.value + (target - ghostAmount.value) * ease)
+    const elapsed = Math.max(0, now - this.ghostPeakAt) / 1000
+    const fading = this.ghostPeak * Math.max(0, 1 - elapsed / config.ghostFadeDuration)
+    if (current > fading) {
+      this.ghostPeak = current
+      this.ghostPeakAt = now
+    }
+    const amount = Math.max(current, fading)
+    if (amount === 0) {
+      this.resetGhost()
+      return false
+    }
+
+    ghostAmount.value = amount
+    if (travel > 0) {
+      const scale = config.ghostLength / fullTravel
+      this.ghostHead.x += (dx * scale - this.ghostHead.x) * ease
+      this.ghostHead.y += (dy * scale - this.ghostHead.y) * ease
+      // The far end keeps turning after the near end follows a change of direction.
+      this.ghostTail.smoothLerp(this.ghostHead, config.ghostResponse / 2, dt)
+    }
+    return true
+  }
   private paint(now: number, dt: number) {
     const quiet = this.motion.matches
-    const [vx, vy, moving] = this.input.step(dt)
+    const [, , moving] = this.input.step(dt)
     const ease = quiet || this.touchDevice ? 1 : 1 - Math.exp(-20 * dt)
     const uniforms = this.program.uniforms
-    let animating = moving
-    if (!this.touchDevice) {
-      const speed = Math.max(config.distortionSpeed, Math.hypot(vx, vy))
-      this.velocity.x += ((quiet ? 0 : vx / speed) - this.velocity.x) * ease
-      this.velocity.y += ((quiet ? 0 : vy / speed) - this.velocity.y) * ease
-      let strength = this.velocity.len()
-      if (!moving && strength <= 0.001) {
-        this.velocity.set(0, 0)
-        strength = 0
-      }
-      uniforms.strength.value = strength
-      if (strength > 0) {
-        uniforms.direction.value.set(this.velocity.x / strength, -this.velocity.y / strength)
-      }
-      animating ||= strength > 0
-    }
+    const trailing = this.updateGhost(now, dt, quiet)
+    let animating = moving || trailing
     this.project()
     if (!this.touchDevice && this.updateHover(ease, moving)) animating = true
     const urls = this.visible.map(f => f.url)

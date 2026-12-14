@@ -55,26 +55,26 @@ Entries can also supply `subject`, `location`, `collection`, `description`, and 
 
 | File | Controls |
 | --- | --- |
-| [config.ts](src/config.ts) | Drag sensitivity, click threshold, friction, wheel response, velocity limit, image pull, RGB shift, directional blur, hover lens size and zoom, image reveal, transition durations, DPR caps, GPU budgets, and upload concurrency |
+| [config.ts](src/config.ts) | Drag sensitivity, click threshold, friction, wheel response, velocity limit, paint trail brightness and chroma thresholds, reach, steering response, and fade duration, hover lens size and zoom, image reveal, transition durations, DPR caps, GPU budgets, and upload concurrency |
 | [layout.ts](src/webgl/layout.ts) | Desktop and portrait compositions, tile periods, image size limits, and responsive scaling |
 | [image-sizes.json](src/data/image-sizes.json) | Maximum long edge for thumbnail and canvas derivatives. Run `npm run photos` after editing |
 | [prepare-photos.mjs](scripts/prepare-photos.mjs) | WebP output quality for each display size |
 | [site.css](src/styles/site.css) | Typography, floating controls, light palette, safe-area handling, and contact sheet columns |
-| [photo.vert](src/webgl/shaders/photo.vert) and [photo.frag](src/webgl/shaders/photo.frag) | Directional pull, motion blur, RGB channel separation, and the hover magnifier |
+| [photo.vert](src/webgl/shaders/photo.vert) and [photo.frag](src/webgl/shaders/photo.frag) | Photo placement, highlight trails, and the hover magnifier |
 
-Each layout cell specifies a center point, target width, and maximum height in virtual units. Images fit inside these limits at their original aspect ratios. Leave room between frames for the leading edge to extend during panning.
+Each layout cell specifies a center point, target width, and maximum height in virtual units. Images fit inside these limits at their original aspect ratios.
 
 ## Rendering architecture
 
-[GalleryEngine](src/webgl/GalleryEngine.ts) projects fixed logical slots around a virtual camera. Each axis wraps independently. The renderer culls offscreen photographs and draws every visible instance with one subdivided OGL plane and one shader program. Continuous motion stays outside React.
+[GalleryEngine](src/webgl/GalleryEngine.ts) projects fixed logical slots around a virtual camera. Each axis wraps independently. The renderer culls offscreen photographs and draws every visible instance with one OGL plane and one shader program. Continuous motion stays outside React.
 
-[CanvasInput](src/webgl/CanvasInput.ts) handles pointer capture, movement thresholds, scrolling, and keyboard input. Dragging tracks the pointer directly. On release, velocity decays exponentially using elapsed time. The shaders pull the leading edge and nearby texture in the direction of the smoothed velocity vector, with RGB shift at higher speeds. At rest and away from hover, the fragment shader samples the full photograph.
+[CanvasInput](src/webgl/CanvasInput.ts) handles pointer capture, movement thresholds, scrolling, and keyboard input. Dragging tracks the pointer directly. On release, velocity decays exponentially using elapsed time. Camera displacement drives a continuous paint trail from pixels above the brightness or chroma threshold. The far end of the trail responds more slowly than the near end, bending as direction changes. Once the trail fades and away from hover, the fragment shader samples the full photograph.
 
 [TextureCache](src/webgl/TextureCache.ts) prioritizes nearby photographs and permits three concurrent image loads and one GPU upload per frame. Startup progress tracks three essential opening textures. Nearby frames then load progressively. A least-recently-used cache releases unused textures under pressure, with default budgets of 72 MiB on desktop and 40 MiB in the portrait layout. Decoded CPU sources are released after upload. Idle and hidden canvases suspend their animation loop.
 
 [Detail](src/components/Detail.tsx) starts at the selected photograph’s visible rectangle and animates to an aspect-preserving fit. The current print upgrades to its full-dimension image after decoding. Closing returns to the current photograph when it is visible in the underlying view. After browsing farther away, the transition returns to the original selection, preserving the visitor’s position.
 
-WebGL initialization failure or context loss switches to the HTML contact sheet. Restoring the context makes Canvas available again. Native modal dialogs manage background interaction, with focus containment and restoration. Reduced motion disables inertia after dragging, image distortion, the hover magnifier, and animated detail transitions.
+WebGL initialization failure or context loss switches to the HTML contact sheet. Restoring the context makes Canvas available again. Native modal dialogs manage background interaction, with focus containment and restoration. Reduced motion disables inertia after dragging, highlight trails, the hover magnifier, and animated detail transitions.
 
 ## Verification
 
